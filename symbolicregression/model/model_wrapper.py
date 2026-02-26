@@ -47,6 +47,42 @@ class ModelWrapper(nn.Module):
         self.device = next(self.embedder.parameters()).device
 
     @torch.no_grad()
+    def get_policy(
+        self, input,
+    ):
+
+        """
+        x: bags of sequences (B, T)
+        """
+        print("MIDDLE POLICY")
+        env = self.env
+        embedder, encoder, decoder = self.embedder, self.encoder, self.decoder
+
+        B, T = len(input), max([len(xi) for xi in input])
+        outputs = []
+
+        # for chunk in chunks(
+        #     np.arange(B),
+        #     min(
+        #         int(10000 / T),
+        #         int(100000 / self.beam_size / self.max_generated_output_len),
+        #     ),
+        # ):
+        x, x_len = embedder(input)
+        encoded = encoder("fwd", x=x, lengths=x_len, causal=False).transpose(0, 1)
+        bs = encoded.shape[0]
+
+        ### Greedy solution.
+        policy = decoder.get_policy(
+            encoded,
+            x_len,
+            sample_temperature=None,
+            max_len=self.max_generated_output_len,
+        )
+
+        return policy
+
+    @torch.no_grad()
     def forward(
         self, input,
     ):
@@ -132,6 +168,7 @@ class ModelWrapper(nn.Module):
                     generations[i].extend(search_generations[i])
 
             elif self.beam_type == "sampling":
+                print("Sampling")
                 num_samples = self.beam_size
                 encoded = (
                     encoded.unsqueeze(1)

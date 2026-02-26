@@ -455,6 +455,103 @@ class TransformerModel(nn.Module):
         loss = F.cross_entropy(scores.float(), y, reduction="mean")
         return scores, loss
 
+
+    def get_policy(self, src_enc, src_len, max_len=200, top_p=1.0, sample_temperature=None):
+        print("INNER GET POLICY")
+        # input batch
+        bs = len(src_len)
+        assert src_enc.size(0) == bs
+
+        # generated sentences
+        generated = src_len.new(max_len, bs)  # upcoming output
+        generated.fill_(self.pad_index)  # fill upcoming ouput with <PAD>
+        generated[0].fill_(self.eos_index)  # we use <EOS> for <BOS> everywhere
+
+        # positions
+        positions = src_len.new(max_len).long()
+        positions = (
+            torch.arange(max_len, out=positions).unsqueeze(1).expand(max_len, bs)
+        )
+
+        # current position / max lengths / length of generated sentences / unfinished sentences
+        cur_len = 1
+        gen_len = src_len.clone().fill_(1)
+        unfinished_sents = src_len.clone().fill_(1)
+
+        # cache compute states
+        self.cache = {"slen": 0}
+
+        # compute word scores
+        tensor = self.forward(
+            "fwd",
+            x=generated[:cur_len],
+            lengths=gen_len,
+            positions=positions[:cur_len],
+            causal=True,
+            src_enc=src_enc,
+            src_len=src_len,
+            use_cache=True,
+        )
+        assert tensor.size() == (1, bs, self.dim)
+        tensor = tensor.data[-1, :, :].to(self.dtype)  # (bs, dim)  ##BE CAREFUL
+        scores = self.proj(tensor)  # (bs, n_words)
+
+        print(scores.shape)
+        return scores.softmax(1).cpu().numpy()
+
+    def apply_action(self, src_enc, src_len, max_len=200, top_p=1.0, sample_temperature=None, idx = None):
+        print("INNER apply action")
+        # input batch
+        bs = len(src_len)
+        assert src_enc.size(0) == bs
+
+        # generated sentences
+        generated = src_len.new(max_len, bs)  # upcoming output
+        generated.fill_(self.pad_index)  # fill upcoming ouput with <PAD>
+        generated[0].fill_(self.eos_index)  # we use <EOS> for <BOS> everywhere
+
+        # positions
+        positions = src_len.new(max_len).long()
+        positions = (
+            torch.arange(max_len, out=positions).unsqueeze(1).expand(max_len, bs)
+        )
+
+        # current position / max lengths / length of generated sentences / unfinished sentences
+        cur_len = 1
+        gen_len = src_len.clone().fill_(1)
+        unfinished_sents = src_len.clone().fill_(1)
+
+        # cache compute states
+        self.cache = {"slen": 0}
+
+        # compute word scores
+        tensor = self.forward(
+            "fwd",
+            x=generated[:cur_len],
+            lengths=gen_len,
+            positions=positions[:cur_len],
+            causal=True,
+            src_enc=src_enc,
+            src_len=src_len,
+            use_cache=True,
+        )
+        assert tensor.size() == (1, bs, self.dim)
+        tensor = tensor.data[-1, :, :].to(self.dtype)  # (bs, dim)  ##BE CAREFUL
+        scores = self.proj(tensor)  # (bs, n_words)
+
+        # select next words: sample or greedy
+        next_words = torch.tensor([idx]).to(scores.device)
+        assert next_words.size() == (bs,)
+
+        # update generations / lengths / finished sentences / current length
+        generated[cur_len] = next_words * unfinished_sents + self.pad_index * (
+            1 - unfinished_sents
+        )
+        gen_len.add_(unfinished_sents)
+        unfinished_sents.mul_(next_words.ne(self.eos_index).long())
+        cur_len = cur_len + 1
+
+
     def generate(
         self, src_enc, src_len, max_len=200, top_p=1.0, sample_temperature=None
     ):
@@ -510,9 +607,15 @@ class TransformerModel(nn.Module):
             tensor = tensor.data[-1, :, :].to(self.dtype)  # (bs, dim)  ##BE CAREFUL
             scores = self.proj(tensor)  # (bs, n_words)
 
+            # print(scores.shape)
+            # print(scores.softmax(1).max())
+
             # select next words: sample or greedy
             if sample_temperature is None:
                 next_words = torch.topk(scores, 1)[1].squeeze(1)
+                # print(torch.topk(scores, 1))
+                print(f"----- {next_words.shape}")
+                print(f"----- {next_words}")
             else:
                 next_words = torch.multinomial(
                     F.softmax(scores.float() / sample_temperature, dim=1), num_samples=1

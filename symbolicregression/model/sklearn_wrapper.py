@@ -66,6 +66,55 @@ class SymbolicTransformerRegressor(BaseEstimator):
             assert hasattr(self, arg), "{} arg does not exist".format(arg)
             setattr(self, arg, val)
 
+    def get_policy(
+        self,
+        X,
+        Y,
+        verbose=False
+    ):
+        self.start_fit = time.time()
+
+        if not isinstance(X, list):
+            X = [X]
+            Y = [Y]
+        n_datasets = len(X)
+
+        self.top_k_features = [None for _ in range(n_datasets)]
+        for i in range(n_datasets):
+            self.top_k_features[i] = get_top_k_features(X[i], Y[i], k=self.model.env.params.max_input_dimension)
+            X[i] = X[i][:, self.top_k_features[i]]
+    
+        scaler = utils_wrapper.StandardScaler() if self.rescale else None
+        scale_params = {}
+        if scaler is not None:
+            print("Is scaling")
+            scaled_X = []
+            for i, x in enumerate(X):
+                scaled_X.append(scaler.fit_transform(x))
+                scale_params[i]=scaler.get_params()
+        else:
+            scaled_X = X
+
+        inputs, inputs_ids = [], []
+        for seq_id in range(len(scaled_X)):
+            for seq_l in range(len(scaled_X[seq_id])):
+                y_seq = Y[seq_id]
+                if len(y_seq.shape)==1:
+                    y_seq = np.expand_dims(y_seq,-1)
+                if seq_l%self.max_input_points == 0:
+                    inputs.append([])
+                    inputs_ids.append(seq_id)
+                inputs[-1].append([scaled_X[seq_id][seq_l], y_seq[seq_l]])
+
+        if self.max_number_bags>0:
+            inputs = inputs[:self.max_number_bags]
+            inputs_ids = inputs_ids[:self.max_number_bags]
+
+        forward_time=time.time()
+        print(type(self.model))
+        policy = self.model.get_policy(inputs)  ##Forward transformer: returns predicted functions
+        return policy
+
     def fit(
         self,
         X,
@@ -87,6 +136,7 @@ class SymbolicTransformerRegressor(BaseEstimator):
         scaler = utils_wrapper.StandardScaler() if self.rescale else None
         scale_params = {}
         if scaler is not None:
+            print("Is scaling")
             scaled_X = []
             for i, x in enumerate(X):
                 scaled_X.append(scaler.fit_transform(x))
