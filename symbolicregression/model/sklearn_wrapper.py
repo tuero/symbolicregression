@@ -43,6 +43,21 @@ def exchange_node_values(tree, dico):
         new_tree.replace_node_value(old, new)
     return new_tree
 
+from dataclasses import dataclass
+@dataclass
+class State:
+    inputs: ... 
+    encoded: ... 
+    x_len: ... 
+    bs: ... 
+    max_len: ... 
+    generated: ...
+    positions: ...
+    cur_len: ...
+    gen_len: ...
+    unfinished_sents: ...
+    cache: ...
+
 class SymbolicTransformerRegressor(BaseEstimator):
 
     def __init__(self,
@@ -66,7 +81,7 @@ class SymbolicTransformerRegressor(BaseEstimator):
             assert hasattr(self, arg), "{} arg does not exist".format(arg)
             setattr(self, arg, val)
 
-    def get_policy(
+    def init_state(
         self,
         X,
         Y,
@@ -105,15 +120,29 @@ class SymbolicTransformerRegressor(BaseEstimator):
                     inputs.append([])
                     inputs_ids.append(seq_id)
                 inputs[-1].append([scaled_X[seq_id][seq_l], y_seq[seq_l]])
+        state = State(None, None, None, None, None, None, None, None, None, None, None)
+        state.inputs = inputs
+        self.model.init_state(state) 
+        return state
 
-        if self.max_number_bags>0:
-            inputs = inputs[:self.max_number_bags]
-            inputs_ids = inputs_ids[:self.max_number_bags]
-
-        forward_time=time.time()
+    def get_policy(
+        self,
+        state,
+        verbose=False
+    ):
         print(type(self.model))
-        policy = self.model.get_policy(inputs)  ##Forward transformer: returns predicted functions
+        policy = self.model.get_policy(state)  ##Forward transformer: returns predicted functions
         return policy
+
+    def apply_action(
+        self,
+        state,
+        idx,
+        verbose=False
+    ):
+        print(type(self.model))
+        state = self.model.apply_action(state, idx=idx)  ##Forward transformer: returns predicted functions
+        return state
 
     def fit(
         self,

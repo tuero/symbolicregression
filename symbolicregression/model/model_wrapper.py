@@ -47,8 +47,23 @@ class ModelWrapper(nn.Module):
         self.device = next(self.embedder.parameters()).device
 
     @torch.no_grad()
+    def init_state(
+        self, state,
+    ):
+        print("MIDDLE init_state")
+        env = self.env
+        embedder, encoder, decoder = self.embedder, self.encoder, self.decoder
+
+        x, x_len = embedder(state.inputs)
+        encoded = encoder("fwd", x=x, lengths=x_len, causal=False).transpose(0, 1)
+        state.encoded = encoded
+        state.x_len = x_len
+        state = decoder.init_state(state)
+        return state
+
+    @torch.no_grad()
     def get_policy(
-        self, input,
+        self, state,
     ):
 
         """
@@ -58,29 +73,42 @@ class ModelWrapper(nn.Module):
         env = self.env
         embedder, encoder, decoder = self.embedder, self.encoder, self.decoder
 
-        B, T = len(input), max([len(xi) for xi in input])
-        outputs = []
 
-        # for chunk in chunks(
-        #     np.arange(B),
-        #     min(
-        #         int(10000 / T),
-        #         int(100000 / self.beam_size / self.max_generated_output_len),
-        #     ),
-        # ):
-        x, x_len = embedder(input)
-        encoded = encoder("fwd", x=x, lengths=x_len, causal=False).transpose(0, 1)
-        bs = encoded.shape[0]
 
         ### Greedy solution.
+        print(type(decoder))
         policy = decoder.get_policy(
-            encoded,
-            x_len,
+            state,
             sample_temperature=None,
             max_len=self.max_generated_output_len,
         )
 
         return policy
+
+    @torch.no_grad()
+    def apply_action(
+        self, state, idx
+    ):
+
+        """
+        x: bags of sequences (B, T)
+        """
+        print("MIDDLE apply_action")
+        env = self.env
+        embedder, encoder, decoder = self.embedder, self.encoder, self.decoder
+
+
+
+        ### Greedy solution.
+        print(type(decoder))
+        state = decoder.apply_action(
+            state,
+            sample_temperature=None,
+            max_len=self.max_generated_output_len,
+            idx=idx
+        )
+
+        return state
 
     @torch.no_grad()
     def forward(

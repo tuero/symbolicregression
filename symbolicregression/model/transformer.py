@@ -12,6 +12,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from copy import deepcopy
 
 
 N_MAX_POSITIONS = 4096  # maximum input sequence length
@@ -456,100 +457,110 @@ class TransformerModel(nn.Module):
         return scores, loss
 
 
-    def get_policy(self, src_enc, src_len, max_len=200, top_p=1.0, sample_temperature=None):
-        print("INNER GET POLICY")
+    def init_state(self, state, max_len=200, top_p=1.0, sample_temperature=None):
+        print("INNER init_state")
+        src_enc = state.encoded
+        src_len = state.x_len
+
         # input batch
-        bs = len(src_len)
-        assert src_enc.size(0) == bs
+        state.bs = len(src_len)
+        assert src_enc.size(0) == state.bs
+        state.max_len = max_len
 
         # generated sentences
-        generated = src_len.new(max_len, bs)  # upcoming output
-        generated.fill_(self.pad_index)  # fill upcoming ouput with <PAD>
-        generated[0].fill_(self.eos_index)  # we use <EOS> for <BOS> everywhere
+        state.generated = src_len.new(state.max_len, state.bs)  # upcoming output
+        state.generated.fill_(self.pad_index)  # fill upcoming ouput with <PAD>
+        state.generated[0].fill_(self.eos_index)  # we use <EOS> for <BOS> everywhere
 
         # positions
-        positions = src_len.new(max_len).long()
-        positions = (
-            torch.arange(max_len, out=positions).unsqueeze(1).expand(max_len, bs)
+        state.positions = src_len.new(state.max_len).long()
+        state.positions = (
+            torch.arange(state.max_len, out=state.positions).unsqueeze(1).expand(state.max_len, state.bs)
         )
 
         # current position / max lengths / length of generated sentences / unfinished sentences
-        cur_len = 1
-        gen_len = src_len.clone().fill_(1)
-        unfinished_sents = src_len.clone().fill_(1)
+        state.cur_len = 1
+        state.gen_len = src_len.clone().fill_(1)
+        state.unfinished_sents = src_len.clone().fill_(1)
 
-        # cache compute states
         self.cache = {"slen": 0}
+        state.cache = deepcopy(self.cache)
+
+        return state
+
+    def get_policy(self, state, max_len=200, top_p=1.0, sample_temperature=None):
+        print("INNER GET POLICY")
+
+        self.cache = deepcopy(state.cache)
 
         # compute word scores
         tensor = self.forward(
             "fwd",
-            x=generated[:cur_len],
-            lengths=gen_len,
-            positions=positions[:cur_len],
+            x=state.generated[:state.cur_len],
+            lengths=state.gen_len,
+            positions=state.positions[:state.cur_len],
             causal=True,
-            src_enc=src_enc,
-            src_len=src_len,
+            src_enc=state.encoded,
+            src_len=state.x_len,
             use_cache=True,
         )
-        assert tensor.size() == (1, bs, self.dim)
+        assert tensor.size() == (1, state.bs, self.dim)
         tensor = tensor.data[-1, :, :].to(self.dtype)  # (bs, dim)  ##BE CAREFUL
         scores = self.proj(tensor)  # (bs, n_words)
 
         print(scores.shape)
+        # WE DONT UPDATE CACHE HERE AS WE ARE ONLY OBSERVING THE POLICY 
+        # state.cache = deepcopy(self.cache)
         return scores.softmax(1).cpu().numpy()
 
-    def apply_action(self, src_enc, src_len, max_len=200, top_p=1.0, sample_temperature=None, idx = None):
+    def apply_action(self, state, max_len=200, top_p=1.0, sample_temperature=None, idx = None):
         print("INNER apply action")
-        # input batch
-        bs = len(src_len)
-        assert src_enc.size(0) == bs
-
-        # generated sentences
-        generated = src_len.new(max_len, bs)  # upcoming output
-        generated.fill_(self.pad_index)  # fill upcoming ouput with <PAD>
-        generated[0].fill_(self.eos_index)  # we use <EOS> for <BOS> everywhere
-
-        # positions
-        positions = src_len.new(max_len).long()
-        positions = (
-            torch.arange(max_len, out=positions).unsqueeze(1).expand(max_len, bs)
-        )
-
-        # current position / max lengths / length of generated sentences / unfinished sentences
-        cur_len = 1
-        gen_len = src_len.clone().fill_(1)
-        unfinished_sents = src_len.clone().fill_(1)
-
-        # cache compute states
-        self.cache = {"slen": 0}
+        self.cache = deepcopy(state.cache)
 
         # compute word scores
         tensor = self.forward(
             "fwd",
-            x=generated[:cur_len],
-            lengths=gen_len,
-            positions=positions[:cur_len],
+            x=state.generated[:state.cur_len],
+            lengths=state.gen_len,
+            positions=state.positions[:state.cur_len],
             causal=True,
-            src_enc=src_enc,
-            src_len=src_len,
+            src_enc=state.encoded,
+            src_len=state.x_len,
             use_cache=True,
         )
-        assert tensor.size() == (1, bs, self.dim)
+        assert tensor.size() == (1, state.bs, self.dim)
         tensor = tensor.data[-1, :, :].to(self.dtype)  # (bs, dim)  ##BE CAREFUL
         scores = self.proj(tensor)  # (bs, n_words)
 
-        # select next words: sample or greedy
+        # select next words from user action
+        # @NOTE CALL THIS ACTION
         next_words = torch.tensor([idx]).to(scores.device)
-        assert next_words.size() == (bs,)
+        assert next_words.size() == (state.bs,)
 
         # update generations / lengths / finished sentences / current length
-        generated[cur_len] = next_words * unfinished_sents + self.pad_index * (
-            1 - unfinished_sents
+        state.generated[state.cur_len] = next_words * state.unfinished_sents + self.pad_index * (
+            1 - state.unfinished_sents
         )
-        gen_len.add_(unfinished_sents)
-        unfinished_sents.mul_(next_words.ne(self.eos_index).long())
-        cur_len = cur_len + 1
+        state.gen_len.add_(state.unfinished_sents)
+        state.unfinished_sents.mul_(next_words.ne(self.eos_index).long())
+        state.cur_len = state.cur_len + 1
+
+        state.cache = deepcopy(self.cache)
+
+        # stop when there is a </s> in each sentence, or if we exceed the maximul length
+        if state.unfinished_sents.max() == 0:
+            print("DEBUG FIGURE OUT WHAT HAPPENS HERE")
+
+        # add <EOS> to unfinished sentences
+        # FIGURE OUT WHAT THIS DOES
+        # if cur_len == max_len:
+        #     generated[-1].masked_fill_(unfinished_sents.byte(), self.eos_index)
+        # # sanity check
+        # assert (generated == self.eos_index).sum() == 2 * bs
+        # generated = generated.unsqueeze(-1).view(generated.shape[0], bs)
+        # return generated[:cur_len], gen_len
+
+        return state
 
 
     def generate(
