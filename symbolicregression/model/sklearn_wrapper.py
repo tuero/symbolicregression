@@ -46,7 +46,12 @@ def exchange_node_values(tree, dico):
 from dataclasses import dataclass
 @dataclass
 class State:
+    scaler: ...
+    scale_params: ...
+    scaled_X: ...
+    Y: ...
     inputs: ... 
+    input_ids: ...
     encoded: ... 
     x_len: ... 
     bs: ... 
@@ -120,8 +125,13 @@ class SymbolicTransformerRegressor(BaseEstimator):
                     inputs.append([])
                     inputs_ids.append(seq_id)
                 inputs[-1].append([scaled_X[seq_id][seq_l], y_seq[seq_l]])
-        state = State(None, None, None, None, None, None, None, None, None, None, None)
+        state = State(None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None)
+        state.scaler = scaler
+        state.scale_params = scale_params
         state.inputs = inputs
+        state.inputs_ids = inputs_ids
+        state.scaled_X = scaled_X
+        state.Y = Y
         self.model.init_state(state) 
         return state
 
@@ -130,7 +140,6 @@ class SymbolicTransformerRegressor(BaseEstimator):
         state,
         verbose=False
     ):
-        print(type(self.model))
         policy = self.model.get_policy(state)  ##Forward transformer: returns predicted functions
         return policy
 
@@ -140,9 +149,39 @@ class SymbolicTransformerRegressor(BaseEstimator):
         idx,
         verbose=False
     ):
-        print(type(self.model))
         state = self.model.apply_action(state, idx=idx)  ##Forward transformer: returns predicted functions
         return state
+
+    def prep_for_refinement(self, state, verbose=False):
+        inputs = state.inputs
+        scaled_X = state.scaled_X
+        Y = state.Y
+        n_datasets = len(inputs)
+        inputs_ids = state.inputs_ids
+        scaler = state.scaler
+        scale_params = state.scale_params
+        outputs = self.model.sample_candidates_from_state(state)
+        candidates = defaultdict(list)
+        assert len(inputs) == len(outputs), "Problem with inputs and outputs"
+        for i in range(len(inputs)):
+            input_id = inputs_ids[i]
+            candidate = outputs[i]
+            candidates[input_id].extend(candidate)
+        assert len(candidates.keys())==n_datasets
+            
+        self.tree = {}
+        for input_id, candidates_id in candidates.items():
+            if len(candidates_id)==0: 
+                self.tree[input_id]=None
+                continue
+        
+            refined_candidates = self.refine(scaled_X[input_id], Y[input_id], candidates_id, verbose=verbose)
+            for i,candidate in enumerate(refined_candidates):
+                if scaler is not None:
+                    refined_candidates[i]["predicted_tree"]=scaler.rescale_function(self.model.env, candidate["predicted_tree"], *scale_params[input_id])
+                else: 
+                    refined_candidates[i]["predicted_tree"]=candidate["predicted_tree"]
+            self.tree[input_id] = refined_candidates
 
     def fit(
         self,
@@ -192,6 +231,8 @@ class SymbolicTransformerRegressor(BaseEstimator):
         outputs = self.model(inputs)  ##Forward transformer: returns predicted functions
         if verbose: print("Finished forward in {} secs".format(time.time()-forward_time))
 
+        print("---")
+        print(outputs)
         candidates = defaultdict(list)
         assert len(inputs) == len(outputs), "Problem with inputs and outputs"
         for i in range(len(inputs)):
@@ -205,6 +246,11 @@ class SymbolicTransformerRegressor(BaseEstimator):
             if len(candidates_id)==0: 
                 self.tree[input_id]=None
                 continue
+            print("TESTING")
+            print(input_id)
+            print(len(scaled_X))
+            print(len(Y))
+            print("TESTING")
         
             refined_candidates = self.refine(scaled_X[input_id], Y[input_id], candidates_id, verbose=verbose)
             for i,candidate in enumerate(refined_candidates):

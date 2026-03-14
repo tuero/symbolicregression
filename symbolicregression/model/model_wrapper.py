@@ -69,14 +69,14 @@ class ModelWrapper(nn.Module):
         """
         x: bags of sequences (B, T)
         """
-        print("MIDDLE POLICY")
+        # print("MIDDLE POLICY")
         env = self.env
         embedder, encoder, decoder = self.embedder, self.encoder, self.decoder
 
 
 
         ### Greedy solution.
-        print(type(decoder))
+        # print(type(decoder))
         policy = decoder.get_policy(
             state,
             sample_temperature=None,
@@ -93,14 +93,12 @@ class ModelWrapper(nn.Module):
         """
         x: bags of sequences (B, T)
         """
-        print("MIDDLE apply_action")
+        # print("MIDDLE apply_action")
         env = self.env
         embedder, encoder, decoder = self.embedder, self.encoder, self.decoder
 
-
-
         ### Greedy solution.
-        print(type(decoder))
+        # print(type(decoder))
         state = decoder.apply_action(
             state,
             sample_temperature=None,
@@ -109,6 +107,78 @@ class ModelWrapper(nn.Module):
         )
 
         return state
+
+    @torch.no_grad()
+    def sample_candidates_from_state(
+        self, state,
+    ):
+        env = self.env
+        embedder, encoder, decoder = self.embedder, self.encoder, self.decoder
+
+        self.decoder.cleanup(state)
+        generations = state.generated
+        generations = generations.unsqueeze(-1).view(generations.shape[0], state.bs, 1)
+        generations = generations.transpose(0, 1).transpose(1, 2).cpu().tolist()
+        generations = [
+            list(
+                filter(
+                    lambda x: x is not None,
+                    [
+                        env.idx_to_infix(hyp[1:-1], is_float=False, str_array=False)
+                        for hyp in generations[i]
+                    ],
+                )
+            )
+            for i in range(state.bs)
+        ]
+
+        outputs = []
+
+        print("Sampling")
+        num_samples = self.beam_size
+        encoded = (
+            state.encoded.unsqueeze(1)
+            .expand((state.bs, num_samples) + state.encoded.shape[1:])
+            .contiguous()
+            .view((state.bs * num_samples,) + state.encoded.shape[1:])
+        )
+        x_len = state.x_len.unsqueeze(1).expand(state.bs, num_samples).contiguous().view(-1)
+        sampling_generations, _ = decoder.generate(
+            encoded,
+            x_len,
+            sample_temperature=self.beam_temperature,
+            max_len=self.max_generated_output_len,
+        )
+        sampling_generations = sampling_generations.unsqueeze(-1).view(
+            sampling_generations.shape[0], state.bs, num_samples
+        )
+        sampling_generations = (
+            sampling_generations.transpose(0, 1).transpose(1, 2).cpu().tolist()
+        )
+        sampling_generations = [
+            list(
+                filter(
+                    lambda x: x is not None,
+                    [
+                        env.idx_to_infix(
+                            hyp[1:-1], is_float=False, str_array=False
+                        )
+                        for hyp in sampling_generations[i]
+                    ],
+                )
+            )
+            for i in range(state.bs)
+        ]
+        for i in range(state.bs):
+            generations[i].extend(sampling_generations[i])
+
+        outputs.extend(generations)
+
+        print("MODEL_WRAPPER sample_candidates_from_state")
+        for g in outputs:
+            print(outputs)
+        print("MODEL_WRAPPER sample_candidates_from_state")
+        return outputs
 
     @torch.no_grad()
     def forward(
@@ -158,7 +228,15 @@ class ModelWrapper(nn.Module):
                 )
                 for i in range(bs)
             ]
+            print("MODEL_WRAPPER generations")
+            for g in generations:
+                print(g)
+            print("MODEL_WRAPPER generations")
+            # return [g]
 
+            # @NOTE: JAKE
+            # I think this is the refinement step in the paper (2.2)
+            # or maybe sampling step before refinement
             if self.beam_type == "search":
                 _, _, search_generations = decoder.generate_beam(
                     encoded,
@@ -236,4 +314,8 @@ class ModelWrapper(nn.Module):
             else:
                 raise NotImplementedError
             outputs.extend(generations)
+        print("MODEL_WRAPPER generations")
+        for g in outputs:
+            print(outputs)
+        print("MODEL_WRAPPER generations")
         return outputs

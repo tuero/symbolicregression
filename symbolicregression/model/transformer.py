@@ -206,6 +206,9 @@ class TransformerModel(nn.Module):
         """
         super().__init__()
 
+        # @NOTE: Added
+        self.actions_taken = []
+
         # encoder / decoder, output layer
         self.dtype = torch.half if params.fp16 else torch.float
         self.is_encoder = is_encoder
@@ -489,7 +492,7 @@ class TransformerModel(nn.Module):
         return state
 
     def get_policy(self, state, max_len=200, top_p=1.0, sample_temperature=None):
-        print("INNER GET POLICY")
+        # print("INNER GET POLICY")
 
         self.cache = deepcopy(state.cache)
 
@@ -513,8 +516,22 @@ class TransformerModel(nn.Module):
         # state.cache = deepcopy(self.cache)
         return scores.softmax(1).cpu().numpy()
 
+    def cleanup(self, state, max_len=200):
+        # add <EOS> to unfinished sentences
+        if state.cur_len == max_len:
+            state.generated[-1].masked_fill_(state.unfinished_sents.byte(), self.eos_index)
+        # sanity check
+        assert (state.generated == self.eos_index).sum() == 2 * state.bs
+        state.generated = state.generated.unsqueeze(-1).view(state.generated.shape[0], state.bs)
+        # @NOTE: We can technically recover this because currently store the generated and len, 
+        # @NOTE: Need to check when we need to call this
+
+    def has_stop_token(self, state):
+        # stop when there is a </s> in each sentence
+        return state.unfinished_sents.max() == 0
+
     def apply_action(self, state, max_len=200, top_p=1.0, sample_temperature=None, idx = None):
-        print("INNER apply action")
+        # print("INNER apply action")
         self.cache = deepcopy(state.cache)
 
         # compute word scores
@@ -550,15 +567,6 @@ class TransformerModel(nn.Module):
         # stop when there is a </s> in each sentence, or if we exceed the maximul length
         if state.unfinished_sents.max() == 0:
             print("DEBUG FIGURE OUT WHAT HAPPENS HERE")
-
-        # add <EOS> to unfinished sentences
-        # FIGURE OUT WHAT THIS DOES
-        # if cur_len == max_len:
-        #     generated[-1].masked_fill_(unfinished_sents.byte(), self.eos_index)
-        # # sanity check
-        # assert (generated == self.eos_index).sum() == 2 * bs
-        # generated = generated.unsqueeze(-1).view(generated.shape[0], bs)
-        # return generated[:cur_len], gen_len
 
         return state
 
@@ -601,6 +609,10 @@ class TransformerModel(nn.Module):
 
         # cache compute states
         self.cache = {"slen": 0}
+        if sample_temperature  is None:
+            self.actions_taken = []
+        print("Generating")
+        print(f"{src_enc.shape}, {src_len.shape}")
         while cur_len < max_len:
 
             # compute word scores
@@ -625,8 +637,9 @@ class TransformerModel(nn.Module):
             if sample_temperature is None:
                 next_words = torch.topk(scores, 1)[1].squeeze(1)
                 # print(torch.topk(scores, 1))
-                print(f"----- {next_words.shape}")
-                print(f"----- {next_words}")
+                # print(f"----- {next_words.shape}")
+                # print(f"----- {next_words}")
+                self.actions_taken.append(next_words.cpu().item())
             else:
                 next_words = torch.multinomial(
                     F.softmax(scores.float() / sample_temperature, dim=1), num_samples=1
